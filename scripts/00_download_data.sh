@@ -14,13 +14,15 @@
 # Needs only wget, tar, unzip and git. Safe to re-run: finished items are
 # skipped and interrupted downloads resume (wget -c).
 #
-# Usage:  bash scripts/00_download_data.sh
+# Usage:  bash scripts/00_download_data.sh               # everything
+#         bash scripts/00_download_data.sh librispeech   # only the audio (enough for feature extraction)
 #         SAL_DATA_DIR=/content/data bash scripts/00_download_data.sh   # e.g. Colab
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA="${SAL_DATA_DIR:-$ROOT/data}"
+ONLY="${1:-all}"
 DL="$DATA/_downloads"          # archives are kept here so re-runs never re-download
 mkdir -p "$DATA" "$DL"
 
@@ -38,6 +40,11 @@ for split in dev-clean test-clean; do
         tar -xzf "$DL/$split.tar.gz" -C "$DATA"
     fi
 done
+
+if [ "$ONLY" = "librispeech" ]; then
+    echo "LibriSpeech ready in $DATA/LibriSpeech"
+    exit 0
+fi
 
 # 2. TextGrid word alignments (Lugosch, Zenodo 2619474) -> data/librispeech_alignments/
 #    The zip covers all of LibriSpeech; we only extract dev-clean and test-clean.

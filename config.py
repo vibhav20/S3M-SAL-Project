@@ -37,3 +37,4 @@ SEEDS = [0, 1, 2, 3, 4]
 SAMPLE_SIZE = 10_000          # words sampled per seed (paper Sec. 2.2)
 PHONETIC_THRESHOLD = 0.4      # normalized phone edit distance for near-homophones
 SPEAKERS = [5142, 2412, 6313, 1580, 2277]   # single-speaker runs (paper Sec. 3.5)
+MODEL = "facebook/hubert-large-ll60k"       # paper Sec. 3.1-3.2

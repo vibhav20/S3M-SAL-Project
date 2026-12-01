@@ -162,3 +162,75 @@ def synonym_pairs(df, synonym_map):
 
 def homophone_pairs(df, homophone_map):
     return map_pairs(df, homophone_map)
+
+
+# ---------------- features ----------------
+# torch / transformers / librosa are imported inside the functions,
+# so steps 01-02 still run without them.
+
+SAMPLE_RATE = 16000
+FRAME_STEP = 320  # HuBERT gives one frame per 320 samples = 20 ms = 50 frames per second
+
+
+def load_model(name, device):
+    from transformers import AutoFeatureExtractor, AutoModel
+    extractor = AutoFeatureExtractor.from_pretrained(name)
+    model = AutoModel.from_pretrained(name).to(device).eval()
+    return extractor, model
+
+
+def load_audio(path):
+    import librosa
+    audio, _ = librosa.load(path, sr=SAMPLE_RATE, mono=True)
+    return audio
+
+
+def cut_audio(audio, start, end):
+    return audio[int(start * SAMPLE_RATE):int(end * SAMPLE_RATE)]
+
+
+def run_model(audio, extractor, model, device):
+    # one input at a time (no padding) -> array (layers, frames, dim); layer 0 = transformer input
+    import torch
+    inputs = extractor(audio, sampling_rate=SAMPLE_RATE, return_tensors="pt")
+    inputs = {k: v.to(device) for k, v in inputs.items()}
+    with torch.no_grad():
+        out = model(**inputs, output_hidden_states=True)
+    return torch.stack(out.hidden_states)[:, 0].float().cpu().numpy()
+
+
+def time_to_frame(seconds, n_frames, formula):
+    if formula == "fixed":
+        index = int(seconds * SAMPLE_RATE) // FRAME_STEP
+    else:
+        # "authors": as in their extract_features.py, which halves the time first (25 frames/s)
+        index = int(seconds / 2.0 * SAMPLE_RATE) // FRAME_STEP
+    return min(index, n_frames - 1)
+
+
+def pool(frames, method):
+    # frames (n, dim) -> one vector (dim,)
+    if method == "mean":
+        return frames.mean(0)
+    if method == "center":
+        return frames[len(frames) // 2]
+    if method == "centroid":
+        # frame with the highest average cosine similarity to all frames
+        unit = frames / np.linalg.norm(frames, axis=1, keepdims=True)
+        return frames[(unit @ unit.T).mean(1).argmax()]
+    raise ValueError(f"unknown pooling: {method}")
+
+
+def word_features(layers, start_frame, end_frame, method):
+    # layers (layers, frames, dim) -> (layers, dim), pooling frames start..end (inclusive)
+    return np.array([pool(layer[start_frame:end_frame + 1], method) for layer in layers])
+
+
+def load_features(feat_dir):
+    # all part files of one setting -> row_ids (n,), feats (n, layers, dim)
+    row_ids, feats = [], []
+    for path in sorted(feat_dir.glob("part_*.npz")):
+        part = np.load(path)
+        row_ids.append(part["row_ids"])
+        feats.append(part["feats"])
+    return np.concatenate(row_ids), np.concatenate(feats)
