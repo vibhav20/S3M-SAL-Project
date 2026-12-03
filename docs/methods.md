@@ -177,11 +177,32 @@ Model: HuBERT-large (`facebook/hubert-large-ll60k`): CNN encoder (one frame per 
   feature extractor normalizes each input (each word clip separately for audio slicing).
   One input at a time, no padding.
 
-| Setting folder | Slicing | Frame formula |
+**Both slicings use the same forced-alignment timestamps**; they differ only in what the timestamp
+indexes into:
+
+| | Input to the model | How the timestamp is used |
 |---|---|---|
-| `hubert-large-ll60k_audio_mean` | audio | (not used) |
-| `hubert-large-ll60k_feature_mean` | feature | fixed: `int(t × 16000) // 320` (50 frames/s) |
-| `hubert-large-ll60k_feature_mean_authors` | feature | authors': `int(t / 2 × 16000) // 320` (25 frames/s) |
+| **Audio slicing** | only the word's clip | seconds → **audio samples**: `t × 16000` (16,000 samples/s). Cut those samples, run the model, keep all output frames. |
+| **Feature slicing** | the whole utterance | run the model once, then seconds → **output frames**: `t × 50` (one frame per 320 samples = 20 ms). Keep the frames between the word's start and end. |
+
+The seconds → frames conversion is the only extra step in feature slicing, and it is where the
+authors' formula differs (see "Frame formula" below and section 9). Two details:
+
+- Frame boundaries are approximate: each frame summarizes ~25 ms of audio, spaced 20 ms apart, and
+  we round down at both ends, so a word may be off by up to one frame (20 ms), small compared with
+  alignment error and a typical word (~330 ms, ~16 frames).
+- In feature slicing the word's frames are not "only the word": through self-attention each frame
+  also carries context from the rest of the utterance. That context is exactly what the
+  audio-vs-feature comparison is about.
+
+| Setting folder | Slicing | Pooling | Frame formula |
+|---|---|---|---|
+| `hubert-large-ll60k_audio_{mean,center,centroid}` | audio | each | (not used) |
+| `hubert-large-ll60k_feature_{mean,center,centroid}` | feature | each | fixed: `int(t × 16000) // 320` (50 frames/s) |
+| `hubert-large-ll60k_feature_mean_authors` | feature | mean | authors': `int(t / 2 × 16000) // 320` (25 frames/s) |
+
+All poolings of one slicing come from the same model pass (`--poolings mean center centroid`):
+pooling is cheap arithmetic on the layer outputs, so asking for three costs one run.
 
 **Frame formula (`--formula`).** HuBERT produces 50 frames per second, but the authors'
 `extract_features.py` divides the time by 2 before converting, so a word at 4.0 s is read from
@@ -192,7 +213,93 @@ Figure 1 and see whether the "squashing" of feature-sliced representations survi
 **Normalized vs. unnormalized** (paper Fig. 1) is not a feature setting: the same similarities
 are plotted raw and with the random-pair similarity of the same layer subtracted.
 
-## 8. Caveats
+## 8. Similarity (`scripts/04_similarity.py`)
+
+For every run (seed0–4, spk×5) and every layer, as in the authors'
+`generate_layerwise_figures_seeds.py`:
+
+1. cosine similarity of each token pair;
+2. mean per **word pair** (`pair_type`, `left_word`, `right_word`), so as–a counts once (caveat 6);
+3. mean over the word pairs of each pair type → one number per run, layer and pair type
+   (`results/<setting>/similarity.csv`);
+4. mean and 95% t-interval over the 5 seed runs (and, separately, the 5 speaker runs)
+   → `summary_seeds.csv` / `summary_speakers.csv`;
+5. **normalized** = minus the random-pair value of the same run and layer, then step 4.
+
+**Seed vs. speaker figures** (`<setting>_seeds.png` / `<setting>_speakers.png`): same features and
+method, different tokens per run, so the 5 runs and the shaded band mean different things.
+
+| | Seeds (main result) | Speakers (paper Fig. 5) |
+|---|---|---|
+| One run | 10,000 random tokens from all 80 speakers | all ~1,100 tokens of one speaker (5142, 2412, 6313, 1580, 2277) |
+| Pairs | usually two different voices | always the same voice |
+| Band shows | variation from which words are sampled | variation from speaker to speaker (wider) |
+| Question | are near homophones closer than synonyms? | is that caused by voice? (voice is held constant) |
+
+Expected: the same ordering in both (the paper: "nearly identical, although the variance is
+higher"). In the speaker runs the raw random line is higher (shared voice; normalization removes
+it) and the same-speaker line is not meaningful, since every pair is from one speaker.
+In short: *seeds test robustness to which words are sampled; speaker runs test whether the effect is
+driven by speaker voice.*
+
+## 9. Finding: the feature-slicing "squash" comes from the frame formula
+
+Figure: `figs/fig1b_frame_formula.png` (top: our formula, bottom: the authors').
+
+**What the paper says (Sec. 3.1, Fig. 1 bottom).** With feature slicing all five pair types get
+nearly the same similarity ("squashed"); the paper attributes this to the transformer mixing in
+context from the whole utterance, and uses audio slicing for everything after that.
+
+**What we see.**
+
+| | Raw curves | Normalized range | Near homophone vs. synonym (norm., mid layers) |
+|---|---|---|---|
+| Authors' formula | five lines on top of each other | 0 – 0.04 | ≈ 0.035 vs ≈ 0.027 |
+| Fixed formula | clearly separated | 0 – 0.53 | ≈ 0.10 vs ≈ 0.04 |
+
+The authors' formula reproduces their Figure 1 (bottom) almost exactly; with the fixed formula the
+squash disappears. Model, audio, words and pairs are identical: only the pooled frames differ.
+
+**Why halving the time squashes the curves.** HuBERT gives one frame per 20 ms (frame = 50·t).
+The authors' code reads frame 25·t, i.e. the frames at *half* the word's time, and over half its
+duration. A word at 4.0–4.3 s is read from 2.0–2.15 s, which is some earlier word.
+Measured on our 40,333 tokens:
+
+- only **2.2%** of tokens have *any* overlap between the halved span and their own word
+  (overlap needs `end > 2·start`, i.e. essentially the first word of an utterance);
+- on average **0.7%** of the pooled frames belong to the word itself;
+- the median shift is **1.7 s** back (> 1 s for 68% of tokens), several words earlier.
+
+So almost every "word vector" encodes a *different, unrelated* word. A synonym pair, a
+near-homophone pair and a same-word pair then all compare two arbitrary chunks of speech, i.e.
+they behave like random pairs, and every curve collapses onto the random baseline. This is label
+noise, not representations becoming alike: the random line itself is at a similar level in both
+versions (raw ≈ 0.5–0.85), only the *gaps* between pair types vanish.
+
+The small gaps that remain (0.02–0.04) come from what still leaks through: the ~2% of tokens that
+overlap their own word, and context, since each transformer frame carries some information about
+the rest of the utterance (including the true word). **Same speaker** starts high and drops after
+layer 6 because two words of one speaker often come from the same utterance, so their halved
+spans fall in the same stretch of audio, and early layers mostly encode voice and recording
+conditions.
+
+**Is it really a bug?** We believe so but cannot be certain it was not intended: the authors'
+own code comment says frames are 20 ms, HuBERT (and Whisper's encoder) output 50 frames/s, and in
+our runs the number of frames equals duration × 50. We call it "an apparent bug in the frame
+indexing".
+
+**What changes.**
+
+- The paper's Sec. 3.1 conclusion does not hold: with correct indexing, feature-sliced
+  representations separate the pair types *more* clearly than audio-sliced ones (normalized gaps
+  ~3–10× larger). A plausible reason: HuBERT is trained on whole utterances, so a 0.3 s isolated
+  clip is unusual input, while in-context frames are what the model normally produces.
+- The paper's **main claim gets stronger**: in corrected feature slicing near homophones (≈ 0.1)
+  are far above synonyms (≈ 0.04), which are barely above random.
+- Audio slicing (used for the paper's Figs. 2, 3, 5) never uses the formula, so those results are
+  unaffected; ours match them.
+
+## 10. Caveats
 
 **Choices copied from the authors (kept so our results are comparable):**
 
@@ -230,7 +337,7 @@ are plotted raw and with the random-pair similarity of the same layer subtracted
 11. **Alignment quality.** Word boundaries come from forced alignment, which can be off by a few
     tens of milliseconds; very short words (median 0.26 s) are the most affected when we cut the
     audio in the next step.
-12. **Centroid pooling (Sec. 3.2, not run yet).** We pick the frame with the highest average
+12. **Centroid pooling (Sec. 3.2).** We pick the frame with the highest average
     cosine similarity to all frames, as the paper describes. The authors' code divides frames by
     their *squared* norm and then picks the frame closest (Euclidean) to the mean, which is not
     exactly cosine.

@@ -2,14 +2,17 @@
 import re
 
 import numpy as np
-import cmudict
+
 import config  # sets NLTK_DATA so WordNet loads from data/nltk_data
-from nltk.corpus import wordnet
+
+# cmudict / nltk are imported inside the functions that use them,
+# so steps 03-05 run without them.
 
 
 # ---------------- phonetics ----------------
 
 def load_cmudict():
+    import cmudict
     return cmudict.dict()
 
 
@@ -40,6 +43,7 @@ def phone_distance(a, b):
 # ---------------- semantics ----------------
 
 def get_synonyms(word):
+    from nltk.corpus import wordnet
     synonyms = set()
     for synset in wordnet.synsets(word):
         for name in synset.lemma_names():
