@@ -1,5 +1,6 @@
-"""Step 03: model features for every sampled word token -> feats/<setting>/part_XXX.npz
-One setting = model + slicing + pooling (+ "_authors" for the authors' frame formula).
+"""Step 03: model features for every sampled word token -> feats/<model>/<setting>/part_XXX.npz
+One folder per model (hubert-large-ll60k, hubert-base-ls960, wavlm-large); inside it one setting
+= slicing + pooling (+ "_authors" for the authors' frame formula), e.g. feats/wavlm-large/audio_mean.
 Each part = a group of utterances: row_ids (n,) and feats (n, layers, dim) in float16.
 Several poolings come from the same model pass, so asking for all three costs one run.
 Finished parts are skipped, so after a disconnect just run the same command again.
@@ -7,6 +8,8 @@ Run: python scripts/03_extract_features.py --slicing audio --poolings mean cente
      python scripts/03_extract_features.py --slicing feature                    (fixed frame formula)
      python scripts/03_extract_features.py --slicing feature --formula authors  (authors' formula)
      add --limit 20 for a quick test on 20 utterances (saved under a separate "_limit20" setting)
+     add --model hubert-base or --model wavlm-large for the other models (default hubert-large);
+     a full Hugging Face id also works. Short names: config.MODELS.
 """
 import argparse
 import sys
@@ -26,22 +29,25 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--slicing", required=True, choices=["audio", "feature"])
 parser.add_argument("--formula", default="fixed", choices=["fixed", "authors"], help="time -> frame (feature slicing only)")
 parser.add_argument("--poolings", nargs="+", default=["mean"], choices=["mean", "center", "centroid"])
-parser.add_argument("--model", default=config.MODEL)
+parser.add_argument("--model", default=config.MODEL,
+                    help=f"short name ({', '.join(config.MODELS)}) or Hugging Face id")
 parser.add_argument("--utts_per_part", type=int, default=250)
 parser.add_argument("--limit", type=int, default=None, help="only the first N utterances (quick test)")
 args = parser.parse_args()
+args.model = config.model_id(args.model)
+model_dir = config.FEATS_DIR / config.model_dir(args.model)
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
 # one output folder per pooling
 out_dirs = {}
 for pooling in args.poolings:
-    setting = f"{args.model.split('/')[-1]}_{args.slicing}_{pooling}"
+    setting = f"{args.slicing}_{pooling}"
     if args.slicing == "feature" and args.formula == "authors":
         setting += "_authors"
     if args.limit:
         setting += f"_limit{args.limit}"
-    out_dirs[pooling] = config.FEATS_DIR / setting
+    out_dirs[pooling] = model_dir / setting
     out_dirs[pooling].mkdir(parents=True, exist_ok=True)
 
 # every token any sample needs, each once, grouped by utterance
@@ -54,6 +60,7 @@ if args.limit:
     tokens = tokens[tokens.utt_id.isin(utt_ids)]
 words_by_utt = dict(list(tokens.groupby("utt_id")))
 parts = [utt_ids[i:i + args.utts_per_part] for i in range(0, len(utt_ids), args.utts_per_part)]
+print(f"{args.model} -> {model_dir}")
 print(f"{list(out_dirs.values())[0].name} (+{len(out_dirs) - 1} more poolings): "
       f"{len(tokens)} tokens, {len(utt_ids)} utterances, {len(parts)} parts, device {device}")
 

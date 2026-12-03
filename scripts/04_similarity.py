@@ -1,17 +1,18 @@
-"""Step 04: layer-wise cosine similarity of word pairs -> results/<setting>/ + figs/
+"""Step 04: layer-wise cosine similarity of word pairs -> results/<model>/<setting>/ + figs/<model>/
 For every run (seed0-4, spk*) and every layer:
   cosine of each token pair -> mean per word pair (so frequent words count once, as the authors do)
   -> mean over word pairs of each pair type.
 Then mean and 95% confidence interval over the 5 seeds (or the 5 speakers), raw and normalized
 (normalized = minus the random-pair similarity of the same run and layer).
 
-Outputs:
-  results/<setting>/similarity.csv        run, layer, pair_type, sim, word_pairs   (reused if present)
-  results/<setting>/summary_<group>.csv   layer, pair_type, kind (raw/norm), mean, ci
-  figs/<setting>_<group>.png              raw + normalized curves (group = seeds or speakers)
-  figs/<name>.png                         with several settings: one row per setting (paper Fig 1 / 2)
-Run: python scripts/04_similarity.py --settings hubert-large-ll60k_audio_mean
-     python scripts/04_similarity.py --settings hubert-large-ll60k_audio_mean hubert-large-ll60k_feature_mean --name fig1_slicing
+Outputs (<model> = folder name, e.g. hubert-large-ll60k, hubert-base-ls960, wavlm-large):
+  results/<model>/<setting>/similarity.csv        run, layer, pair_type, sim, word_pairs   (reused if present)
+  results/<model>/<setting>/summary_<group>.csv   layer, pair_type, kind (raw/norm), mean, ci
+  figs/<model>/<setting>_<group>.png              raw + normalized curves (group = seeds or speakers)
+  figs/<model>/<name>.png                         with several settings: one row per setting (paper Fig 1 / 2)
+Run: python scripts/04_similarity.py --settings audio_mean
+     python scripts/04_similarity.py --settings audio_mean feature_mean --name fig1_slicing
+     python scripts/04_similarity.py --model wavlm-large --settings audio_mean feature_mean --name fig1_slicing
 """
 import argparse
 import sys
@@ -31,10 +32,16 @@ import config
 import utils
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--settings", nargs="+", required=True, help="folder names in feats/")
+parser.add_argument("--model", default=config.MODEL,
+                    help=f"short name ({', '.join(config.MODELS)}) or Hugging Face id")
+parser.add_argument("--settings", nargs="+", required=True, help="folder names in feats/<model>/, e.g. audio_mean")
 parser.add_argument("--name", default=None, help="file name of the comparison figure (several settings)")
 parser.add_argument("--redo", action="store_true", help="recompute similarity.csv even if it exists")
 args = parser.parse_args()
+MODEL = config.model_dir(args.model)            # e.g. "wavlm-large"
+FEATS = config.FEATS_DIR / MODEL
+RESULTS = config.RESULTS_DIR / MODEL
+FIGS = config.FIGS_DIR / MODEL
 
 PAIR_TYPES = ["random", "synonym", "homophone", "same_speaker", "same_word"]
 LABELS = {"random": "Random", "synonym": "Synonym", "homophone": "Near homophone",
@@ -80,12 +87,12 @@ def load_runs(row_ids):
 
 
 def compute(setting):
-    out = config.RESULTS_DIR / setting / "similarity.csv"
+    out = RESULTS / setting / "similarity.csv"
     if out.exists() and not args.redo:
         print(f"{setting}: using {out}")
         return pd.read_csv(out)
 
-    row_ids, feats = utils.load_features(config.FEATS_DIR / setting)
+    row_ids, feats = utils.load_features(FEATS / setting)
     runs = load_runs(row_ids)
     print(f"{setting}: {feats.shape[0]} tokens, {feats.shape[1]} layers, {len(runs)} runs")
 
@@ -175,11 +182,11 @@ for setting in args.settings:
         summary = summarize(df, prefix)
         if summary is None:
             continue
-        summary.to_csv(config.RESULTS_DIR / setting / f"summary_{group}.csv", index=False)
-        report(summary, f"{setting} ({group})")
-        figure([(f"{setting} ({group})", summary)], config.FIGS_DIR / f"{setting}_{group}.png")
+        summary.to_csv(RESULTS / setting / f"summary_{group}.csv", index=False)
+        report(summary, f"{MODEL} {setting} ({group})")
+        figure([(f"{MODEL} {setting} ({group})", summary)], FIGS / f"{setting}_{group}.png")
         if group == "seeds":
-            seed_summaries.append((setting, summary))
+            seed_summaries.append((f"{MODEL} {setting}", summary))
 
 if len(seed_summaries) > 1:
-    figure(seed_summaries, config.FIGS_DIR / f"{args.name or 'compare'}.png")
+    figure(seed_summaries, FIGS / f"{args.name or 'compare'}.png")

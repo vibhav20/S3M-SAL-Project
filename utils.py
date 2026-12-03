@@ -173,7 +173,7 @@ def homophone_pairs(df, homophone_map):
 # so steps 01-02 still run without them.
 
 SAMPLE_RATE = 16000
-FRAME_STEP = 320  # HuBERT gives one frame per 320 samples = 20 ms = 50 frames per second
+FRAME_STEP = 320  # HuBERT (base/large) and WavLM give one frame per 320 samples = 20 ms = 50 frames per second
 
 
 def load_model(name, device):
