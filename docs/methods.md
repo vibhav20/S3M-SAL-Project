@@ -299,7 +299,93 @@ indexing".
 - Audio slicing (used for the paper's Figs. 2, 3, 5) never uses the formula, so those results are
   unaffected; ours match them.
 
-## 10. Caveats
+## 10. Representational similarity analysis (`scripts/05_rsa.py`)
+
+### What RSA is
+
+Representational similarity analysis (RSA; Kriegeskorte et al., 2008, from neuroscience; used for
+speech and text models e.g. by Chrupała & Alishahi, ACL 2019) compares two representation spaces
+by **which items each one treats as similar**, instead of comparing the vectors themselves:
+
+1. take a set of items (here: words);
+2. in each space, compute the similarity of every pair of items;
+3. correlate the two lists of pair similarities with a **rank (Spearman) correlation**.
+
+A high correlation means the two spaces *order* the pairs the same way. Because only ranks matter,
+the spaces may have different dimensions (HuBERT 1024, GloVe 300) and completely different cosine
+scales (HuBERT random pairs ≈ 0.95, GloVe ≈ 0.1–0.3, see anisotropy), which is why raw cosines
+from two models must not be compared directly. Like the paper's own analysis, RSA needs no
+training (unlike probing or CCA).
+
+**Why add it to the paper's analysis.** Step 04 tests two hand-picked groups (near homophones,
+synonyms) defined by a 0.4 threshold and a WordNet list. RSA asks the same question (sound or
+meaning?) on **all** word pairs with **continuous** scores, so it does not depend on our
+thresholds, on WordNet's odd senses, or on picking extreme pairs.
+
+### How it is implemented
+
+| Item | Choice |
+|---|---|
+| Words | the 7,440 distinct words among the 40,333 extracted tokens; only the **3,716 with ≥ 2 tokens** (cleaner average + needed for the ceiling) that are also in GloVe |
+| Word vector (speech) | mean of the word's token vectors, per layer (audio slicing, mean pooling) |
+| Pairs | **not** `pairs_*.csv`: 5 random subsets of 1,500 words (like the 5 seeds), all pairs within a subset (~1.1M pairs) |
+| Speech similarity | cosine of the two word vectors, per layer |
+| Sound similarity | 1 − phone edit distance (same CMUdict phones and distance as step 02) |
+| Meaning similarity | cosine of **GloVe** (`glove.6B.300d`) vectors. GloVe treats each word as one unit, so it has no spelling information; fastText (built from letter n-grams) would leak spelling ≈ sound into "meaning" |
+| Main numbers | per layer: Spearman ρ(speech, sound) and ρ(speech, meaning) |
+| Partial ρ | the same with the other reference **and** the word-duration difference held fixed (ranks regressed on the controls, residuals correlated) |
+| Ceiling | split each word's tokens into two halves, correlate the two halves' speech similarities, Spearman-Brown correction, then √: the highest ρ any reference could reach given the noise in the speech similarities |
+| Uncertainty | mean and 95% t-interval over the 5 word subsets |
+
+Checks printed by the script: number of words dropped (not in GloVe) and ρ(sound, meaning) between
+the two references. HuBERT-large run: **ρ(sound, meaning) = −0.007**, so the two references are
+independent and measure different things.
+
+Outputs: `results/<setting>/rsa.csv`, `rsa_summary.csv`; figure `figs/RSA.png`
+(script name: `figs/<setting>_rsa.png`). Tested beforehand on synthetic features that encode only
+phones: it recovered ρ(sound) ≈ 0.43 and ρ(meaning) ≈ 0.
+
+### Results (HuBERT-large, audio slicing, mean pooling)
+
+| | Layer 0 | Middle layers (≈ 9–12) | Layers 16–19 | Layer 24 |
+|---|---|---|---|---|
+| ρ(speech, sound) | ≈ 0.19 | ≈ 0.25 (peak) | ≈ 0.18 (dip) | ≈ 0.26 |
+| ρ(speech, meaning) | ≈ 0.09 | ≈ 0.02 | ≈ −0.02 | ≈ 0 |
+| Ceiling | ≈ 0.85 | ≈ 0.90 | ≈ 0.80 | ≈ 0.87 |
+
+The partial correlations are almost identical to the plain ones. The 5 word subsets agree closely,
+e.g. at layer 24 ρ(sound) = 0.255–0.264 and ρ(meaning) = −0.012 to 0.007 across subsets.
+
+### What the results mean
+
+1. **Sound is above meaning in every layer; meaning is essentially absent.** From the middle layers
+   on, ρ(meaning) is ≈ 0, also in the late layers where one might expect semantics to emerge. This is
+   the paper's conclusion, reached independently of its pair selection.
+2. **The two factors do not overlap.** ρ(sound, meaning) = −0.007 and partial ≈ plain, so sound
+   and meaning are independent in our word set, and word duration is not what drives the sound correlation.
+3. **Sound explains part, not all, of the structure.** ρ ≈ 0.25 against a ceiling ≈ 0.85: HuBERT's
+   similarities are very consistent, and phone overlap captures a real but partial share of them.
+   The rest is acoustic detail that a crude phone edit distance cannot see (p vs. b counted as fully
+   different, position of the shared sounds, stress and syllable shape, residual speaker/recording
+   effects). So 0.25 *understates* how phonetic the model is; it is agreement with one rough
+   measure of sound.
+4. **The small "meaning" value in early layers is not meaning.** Layer 0 is the CNN output (a few
+   ms of acoustics, no transformer), which cannot encode meaning, yet it has the *highest* ρ(meaning)
+   (0.09), fading with depth. The likely cause is word frequency / word class: frequent function
+   words (a, in, at, on, he) sit close together in GloVe and are also short, unstressed and reduced
+   in speech; duration is controlled, reduction and stress are not. Reading: the true semantic
+   agreement is ≈ 0 in all layers. (Check to confirm: add word frequency as a control, or exclude
+   very frequent / short words, and see whether layer 0 drops to ≈ 0.)
+5. **Consistency with step 04.** Step 04 found synonyms slightly above random (most at layer ~18).
+   That is a hand-picked extreme group, partly sharing form (morphology, odd WordNet senses like
+   as–a). RSA shows there is no *broad* semantic organization across the vocabulary; the small
+   synonym effect is likely partly non-semantic.
+
+**Limits.** Correlation shows what the geometry agrees with, not how the model computes it; results
+depend on the word set (random subsets, sizes reported); one choice of meaning space (GloVe,
+co-occurrence-based); only words with ≥ 2 tokens, which favours frequent words.
+
+## 11. Caveats
 
 **Choices copied from the authors (kept so our results are comparable):**
 
